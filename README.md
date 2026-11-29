@@ -107,7 +107,7 @@ docker run --rm -p 8000:8000 -e OLLAMA_HOST=http://host.docker.internal:11434 fr
 - `rag_app/rerank.py` — optional second-stage reranker (`RAG_RERANK=1`): re-scores the top candidates by query-term coverage before they reach the prompt. A cross-encoder slots in behind the same interface.
 - `rag_app/evaluate.py` — recall@k, MRR, and refusal accuracy against the eval set.
 - `rag_app/main.py` — FastAPI app: `GET /` (browser UI), `GET /health`, `POST /ask`, `POST /search`, `POST /upload`. Answers only from retrieved passages, returns citations, refuses when the top hit's cosine similarity is below `RAG_REFUSAL_THRESHOLD` (default 0.25), and logs every question to the query log.
-- `rag_app/web.py` — the browser UI served at `GET /`: a single self-contained HTML page (no build step, no external assets). Upload a document (drag-and-drop or file picker), then ask questions about it.
+- `rag_app/web.py` — the browser UI served at `GET /`: a single self-contained HTML page (no build step, no external assets). Upload a document (drag-and-drop or file picker), ask questions about it, and scroll a history section that keeps every question, answer, and citation from the session (client-side only; the durable record is the server query log).
 - `POST /upload` — accepts one document in any supported format (`.md`, `.txt`, `.pdf`, `.docx`, `.xlsx`, `.csv`, up to `RAG_UPLOAD_MAX_MB`, default 10), extracts and chunks its text (`structure_aware`), embeds it, and adds it to the live index under the file's name. From then on it is searchable like any corpus document; the UI asks with `source` set to the upload by default, so answers come from your document alone (a checkbox widens to all documents).
 
 Configuration is via environment variables — see `.env.example`

@@ -35,6 +35,13 @@ def test_home_serves_upload_page(client):
     assert "/ask" in resp.text
 
 
+def test_home_has_history_section(client):
+    resp = client.get("/")
+    assert 'id="history"' in resp.text
+    assert 'id="clearHistory"' in resp.text
+    assert "renderHistory" in resp.text
+
+
 def test_upload_txt_then_ask_about_it(client):
     resp = client.post(
         "/upload",

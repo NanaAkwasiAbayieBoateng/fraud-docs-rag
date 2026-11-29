@@ -12,6 +12,11 @@ tests exercise:
 - ``GET /health``   — lists the indexed sources for the "search all
   documents" view.
 
+A history section under the ask box keeps every question asked on the
+page — question, answer or refusal, citations, time, and scope —
+newest first, with a clear button. It is client-side only: a reload
+wipes it, by design; the durable record is the server's query log.
+
 Uploading is deliberately session-less: the document joins the shared
 index under its file name (suffixed if the name is taken), exactly as
 if it had been in the docs folder at ingest time. Citations therefore
@@ -66,6 +71,12 @@ INDEX_HTML = """<!DOCTYPE html>
   .citation b { opacity: 1; }
   label.check { display: flex; gap: 0.4rem; align-items: center; font-size: 0.95rem; }
   small { opacity: 0.7; }
+  .entry { border-top: 1px solid rgba(128,128,128,0.3); padding: 0.75rem 0; }
+  .entry:first-of-type { border-top: 0; }
+  .entry .q { font-weight: 600; }
+  .entry .meta { font-size: 0.85rem; opacity: 0.7; }
+  .entry .a { white-space: pre-wrap; margin-top: 0.25rem; }
+  button.secondary { background: transparent; color: inherit; border: 1px solid rgba(128,128,128,0.5); }
 </style>
 </head>
 <body>
@@ -103,6 +114,17 @@ INDEX_HTML = """<!DOCTYPE html>
     <div id="answer"></div>
     <div id="citations"></div>
   </section>
+
+  <section>
+    <h2>3. History</h2>
+    <p class="sub">Every question asked on this page, newest first.
+    Kept in the page only — reload and it's gone; the server-side
+    record is the query log.</p>
+    <div id="history"><p class="sub" id="historyEmpty">No questions yet.</p></div>
+    <div class="row" style="margin-top:0.6rem">
+      <button id="clearHistory" class="secondary" disabled>Clear history</button>
+    </div>
+  </section>
 </main>
 <script>
 const drop = document.getElementById('drop');
@@ -113,6 +135,43 @@ const askStatus = document.getElementById('askStatus');
 const answerEl = document.getElementById('answer');
 const citationsEl = document.getElementById('citations');
 let uploadedSource = null;
+const historyEl = document.getElementById('history');
+const clearBtn = document.getElementById('clearHistory');
+const historyEntries = [];
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, c =>
+    ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+}
+
+function citationsHtml(citations) {
+  return citations.map((c, i) =>
+    '<div class="citation"><b>[' + (i + 1) + '] ' + esc(c.source) +
+    '</b> (chunk ' + c.chunk_index + ', score ' + c.score.toFixed(2) +
+    ')<br>' + esc(c.excerpt) + '…</div>').join('');
+}
+
+function renderHistory() {
+  clearBtn.disabled = historyEntries.length === 0;
+  if (!historyEntries.length) {
+    historyEl.innerHTML = '<p class="sub">No questions yet.</p>';
+    return;
+  }
+  historyEl.innerHTML = historyEntries.map(e =>
+    '<div class="entry">' +
+    '<div class="q">' + esc(e.question) + '</div>' +
+    '<div class="meta">' + esc(e.when) + ' · ' + esc(e.scope) +
+    (e.refused ? ' · refused (best score ' + e.best_score.toFixed(2) + ')' : '') +
+    '</div>' +
+    '<div class="a">' + esc(e.answer) + '</div>' +
+    citationsHtml(e.citations) +
+    '</div>').join('');
+}
+
+clearBtn.addEventListener('click', () => {
+  historyEntries.length = 0;
+  renderHistory();
+});
 
 drop.addEventListener('click', () => fileInput.click());
 drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
@@ -158,7 +217,8 @@ async function ask() {
   answerEl.textContent = '';
   citationsEl.innerHTML = '';
   const payload = { question: question };
-  if (!document.getElementById('allDocs').checked && uploadedSource) {
+  const scoped = !document.getElementById('allDocs').checked && uploadedSource;
+  if (scoped) {
     payload.source = uploadedSource;
   }
   try {
@@ -174,10 +234,17 @@ async function ask() {
         body.best_score.toFixed(2) + ', below the refusal threshold).'
       : '';
     answerEl.textContent = body.answer;
-    citationsEl.innerHTML = body.citations.map((c, i) =>
-      '<div class="citation"><b>[' + (i + 1) + '] ' + c.source +
-      '</b> (chunk ' + c.chunk_index + ', score ' + c.score.toFixed(2) +
-      ')<br>' + c.excerpt + '…</div>').join('');
+    citationsEl.innerHTML = citationsHtml(body.citations);
+    historyEntries.unshift({
+      question: question,
+      answer: body.answer,
+      citations: body.citations,
+      refused: body.refused,
+      best_score: body.best_score,
+      scope: scoped ? 'document: ' + uploadedSource : 'all documents',
+      when: new Date().toLocaleTimeString()
+    });
+    renderHistory();
   } catch (err) {
     askStatus.textContent = 'Ask failed: ' + err.message;
     askStatus.className = 'status err';
