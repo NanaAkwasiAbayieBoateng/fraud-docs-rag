@@ -1,7 +1,9 @@
 """FastAPI app: GET /, GET /health, POST /ask, POST /search, POST /upload.
 
-GET / serves a small browser UI (rag_app/web.py): upload a document,
-then ask questions about it. POST /upload extracts the text (the same
+GET / serves the browser UI the production way: a Jinja2 template
+(rag_app/templates/index.html) with its CSS and JS as static files
+(rag_app/static/, mounted at /static). The page lets a user upload a
+document, then ask questions about it. POST /upload extracts the text (the same
 multi-format loaders as ingestion), chunks it, embeds it, and adds it
 to the live index under the file's name — so an uploaded document is
 questionable through /ask immediately, with source=<file name>
@@ -35,8 +37,9 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 
 from rag_app.chunking import chunk_text
@@ -44,7 +47,10 @@ from rag_app.documents import SUPPORTED_SUFFIXES, extract_text
 from rag_app.index import Chunk, HybridIndex
 from rag_app.ollama_client import OllamaClient, make_client
 from rag_app.rerank import LexicalReranker
-from rag_app.web import INDEX_HTML
+
+_PACKAGE_DIR = Path(__file__).parent
+TEMPLATES_DIR = _PACKAGE_DIR / "templates"
+STATIC_DIR = _PACKAGE_DIR / "static"
 
 DEFAULT_INDEX_PATH = "data/index.json"
 DEFAULT_REFUSAL_THRESHOLD = 0.25
@@ -167,6 +173,8 @@ def create_app(
     )
 
     app = FastAPI(title="Fraud Docs RAG", version="0.3.0")
+    templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
     app.state.client = client
     app.state.index = index
     app.state.refusal_threshold = threshold
@@ -178,9 +186,9 @@ def create_app(
         sources = {source} if source else None
         return index.search(question, embedding, k=k, fusion=fusion, sources=sources)
 
-    @app.get("/", response_class=HTMLResponse)
-    def home() -> str:
-        return INDEX_HTML
+    @app.get("/")
+    def home(request: Request):
+        return templates.TemplateResponse(request, "index.html")
 
     @app.get("/health")
     def health() -> dict:

@@ -110,7 +110,7 @@ before it, which is also the order to read the code in.
     uploaded document through the exact pipeline ingestion uses —
     extract, chunk, embed, index — so anyone can bring their own
     document and question it, no ingest command required. Walked
-    through under `rag_app/main.py` and `rag_app/web.py` below.
+    through under `rag_app/main.py` and the templates section below.
 
 ---
 
@@ -302,9 +302,9 @@ The online half. A FastAPI app built by a `create_app()` factory
 (taking the client, index, and threshold as parameters — which is how
 tests inject fakes), with five endpoints:
 
-- **`GET /`** — the browser UI (the page itself lives in
-  `rag_app/web.py`, below): upload a document, then ask questions
-  about it.
+- **`GET /`** — the browser UI (a Jinja2 template with static CSS/JS,
+  walked through in its own section below): upload a document, then
+  ask questions about it.
 - **`GET /health`** — reports the chat and embedding model names, the
   number of chunks loaded, and the list of source documents. Your
   first check that the app loaded the index you think it did.
@@ -373,24 +373,30 @@ The refusal gate still reads the first stage's top cosine, before
 reranking — the gate's semantics don't change with the ordering
 stage behind it.
 
-### `rag_app/web.py` — the upload-and-ask page
+### `rag_app/templates/` and `rag_app/static/` — the upload-and-ask page
 
-One constant: `INDEX_HTML`, the whole browser UI as a single string,
-served by `GET /`. No template engine, no static-file mount, no
-JavaScript build — the page ships inside the Python package, so the
-Docker image gets it for free and there is nothing to configure. The
-page itself is deliberately thin: a drop zone and file picker that
-`POST` to `/upload`, then a question box that calls `/ask`. After an
-upload it sends `"source"` set to the uploaded file's name, so
-answers come from *your* document alone; a checkbox drops the filter
-and searches everything indexed. Citations render under the answer
-with source, chunk index, and score, and a refusal says so plainly,
-with the best score next to the threshold it missed. A third section
-keeps the session's history — every question with its answer or
-refusal, its citations, the time, and whether it searched the upload
-or all documents, newest first, with a clear button. The history
-lives in the page and dies with a reload; that is deliberate, since
-the server already keeps the durable record in its query log. All the
+The browser UI, structured the way a production FastAPI app does it:
+markup in a Jinja2 template (`templates/index.html`), styling and
+behaviour in static files (`static/styles.css`, `static/app.js`)
+that the app mounts at `/static` and the template references with
+`url_for` — so the assets resolve correctly wherever the app is
+mounted, and a front-end change never touches Python. (The page
+started life as one HTML string inside a `web.py` module — zero
+configuration, and fine for a first cut — and was split into
+template + static files once it proved worth keeping, which is the
+order real projects usually do it in.) The page itself is
+deliberately thin: a drop zone and file picker that `POST` to
+`/upload`, then a question box that calls `/ask`. After an upload it
+sends `"source"` set to the uploaded file's name, so answers come
+from *your* document alone; a checkbox drops the filter and searches
+everything indexed. Citations render under the answer with source,
+chunk index, and score, and a refusal says so plainly, with the best
+score next to the threshold it missed. A third section keeps the
+session's history — every question with its answer or refusal, its
+citations, the time, and whether it searched the upload or all
+documents, newest first, with a clear button. The history lives in
+the page and dies with a reload; that is deliberate, since the
+server already keeps the durable record in its query log. All the
 intelligence stays in the API the tests exercise — the page is a
 client of it, nothing more.
 
@@ -474,10 +480,10 @@ the closing section below). It's committed to the repo on purpose —
 the evaluation report is a first-class output of the project, not a
 by-product. Re-running the script overwrites it.
 
-### `tests/` — 49 tests, no Ollama required
+### `tests/` — 50 tests, no Ollama required
 
 Every test injects `FakeOllamaClient`, so the suite runs offline in
-seconds (`pytest -q` → 49 passed):
+seconds (`pytest -q` → 50 passed):
 
 - **`test_chunking.py`** (8 tests) — all three strategies return
   non-empty chunks; fixed-size respects its size limit and handles
@@ -518,9 +524,10 @@ seconds (`pytest -q` → 49 passed):
   committed two-page PDF fixture extracts with page headings; a
   legacy .doc raises the unsupported-format error; and a folder
   containing one corrupt PDF still loads its good document.
-- **`test_upload.py`** (8 tests) — the UI and the upload path, again
-  through `TestClient`: `GET /` serves the page with its drop zone
-  and its history section;
+- **`test_upload.py`** (9 tests) — the UI and the upload path, again
+  through `TestClient`: `GET /` serves the template with its drop
+  zone and history section; the static CSS and JS are served at
+  `/static` with the expected contents;
   an uploaded Markdown file is indexed and then answers a question
   with citations restricted to itself; uploading the same name twice
   gets the ` (2)` suffix; a legacy .doc is refused with a 400; a
@@ -531,13 +538,13 @@ seconds (`pytest -q` → 49 passed):
 ### `requirements.txt` and `requirements-dev.txt`
 
 `requirements.txt` is the runtime list, and since the Docker work it
-is pinned and runtime-only — ten lines: `fastapi`, `uvicorn` (the
-server), `python-multipart` (FastAPI's form parsing, which the
-upload endpoint needs), `httpx`, `pydantic` (FastAPI's validation
-layer), `numpy`, `rank_bm25`, and the three document parsers
-(`pypdf`, `python-docx`, `openpyxl`). Pinning matters more once a
-Dockerfile installs the file: the image you build next month should
-be the image you tested.
+is pinned and runtime-only — eleven lines: `fastapi`, `uvicorn` (the
+server), `jinja2` (the template engine for the UI), `python-multipart`
+(FastAPI's form parsing, which the upload endpoint needs), `httpx`,
+`pydantic` (FastAPI's validation layer), `numpy`, `rank_bm25`, and
+the three document parsers (`pypdf`, `python-docx`, `openpyxl`).
+Pinning matters more once a Dockerfile installs the file: the image
+you build next month should be the image you tested.
 
 `pytest` moved to `requirements-dev.txt`, which starts with
 `-r requirements.txt` and adds the test runner on top. Local

@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fraud Docs RAG — Upload &amp; Ask</title>
+<link rel="stylesheet" href="{{ url_for('static', path='styles.css') }}">
+</head>
+<body>
+<main>
+  <h1>Fraud Docs RAG</h1>
+  <p class="sub">Upload a document, then ask questions answered only from
+  what you uploaded — with citations, and a refusal when the document
+  doesn't cover the question.</p>
+
+  <section>
+    <h2>1. Upload a document</h2>
+    <div id="drop">
+      <p>Drop a file here or click to choose<br>
+      <small>.md, .txt, .pdf, .docx, .xlsx, .csv — max 10 MB</small></p>
+      <input type="file" id="file" hidden
+             accept=".md,.txt,.pdf,.docx,.xlsx,.csv">
+    </div>
+    <p class="status" id="uploadStatus"></p>
+  </section>
+
+  <section>
+    <h2>2. Ask a question</h2>
+    <div class="row">
+      <textarea id="question" rows="2"
+        placeholder="e.g. What should staff do when a customer reports an authorised push payment scam?"></textarea>
+    </div>
+    <div class="row" style="margin-top:0.6rem">
+      <button id="askBtn" disabled>Ask</button>
+      <label class="check">
+        <input type="checkbox" id="allDocs">
+        Search all documents, not just the upload
+      </label>
+    </div>
+    <p class="status" id="askStatus"></p>
+    <div id="answer"></div>
+    <div id="citations"></div>
+  </section>
+
+  <section>
+    <h2>3. History</h2>
+    <p class="sub">Every question asked on this page, newest first.
+    Kept in the page only — reload and it's gone; the server-side
+    record is the query log.</p>
+    <div id="history"><p class="sub" id="historyEmpty">No questions yet.</p></div>
+    <div class="row" style="margin-top:0.6rem">
+      <button id="clearHistory" class="secondary" disabled>Clear history</button>
+    </div>
+  </section>
+</main>
+<script src="{{ url_for('static', path='app.js') }}" defer></script>
+</body>
+</html>

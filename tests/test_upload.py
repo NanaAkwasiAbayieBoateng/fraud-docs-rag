@@ -31,15 +31,25 @@ def test_home_serves_upload_page(client):
     assert resp.status_code == 200
     assert "text/html" in resp.headers["content-type"]
     assert 'id="drop"' in resp.text
-    assert "/upload" in resp.text
-    assert "/ask" in resp.text
+    assert "/static/styles.css" in resp.text
+    assert "/static/app.js" in resp.text
 
 
 def test_home_has_history_section(client):
     resp = client.get("/")
     assert 'id="history"' in resp.text
     assert 'id="clearHistory"' in resp.text
-    assert "renderHistory" in resp.text
+
+
+def test_static_assets_are_served(client):
+    css = client.get("/static/styles.css")
+    assert css.status_code == 200
+    assert "#drop" in css.text
+    js = client.get("/static/app.js")
+    assert js.status_code == 200
+    assert "/upload" in js.text
+    assert "/ask" in js.text
+    assert "renderHistory" in js.text
 
 
 def test_upload_txt_then_ask_about_it(client):
