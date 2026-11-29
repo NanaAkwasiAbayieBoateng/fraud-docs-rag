@@ -1,4 +1,12 @@
-"""FastAPI app: GET /health, POST /ask, POST /search.
+"""FastAPI app: GET /, GET /health, POST /ask, POST /search, POST /upload.
+
+GET / serves a small browser UI (rag_app/web.py): upload a document,
+then ask questions about it. POST /upload extracts the text (the same
+multi-format loaders as ingestion), chunks it, embeds it, and adds it
+to the live index under the file's name — so an uploaded document is
+questionable through /ask immediately, with source=<file name>
+restricting answers to it. Uploads are capped by RAG_UPLOAD_MAX_MB
+(default 10).
 
 /ask answers strictly from retrieved passages, returns citations, and
 refuses when the top hit's cosine similarity falls below a threshold —
@@ -23,15 +31,20 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
-from rag_app.index import HybridIndex
+from rag_app.chunking import chunk_text
+from rag_app.documents import SUPPORTED_SUFFIXES, extract_text
+from rag_app.index import Chunk, HybridIndex
 from rag_app.ollama_client import OllamaClient, make_client
 from rag_app.rerank import LexicalReranker
+from rag_app.web import INDEX_HTML
 
 DEFAULT_INDEX_PATH = "data/index.json"
 DEFAULT_REFUSAL_THRESHOLD = 0.25
@@ -39,6 +52,8 @@ DEFAULT_TOP_K = 5
 DEFAULT_FUSION = "linear"
 DEFAULT_QUERY_LOG = "logs/queries.jsonl"
 RERANK_FETCH_CAP = 20
+DEFAULT_UPLOAD_MAX_MB = 10
+UPLOAD_CHUNK_STRATEGY = "structure_aware"
 
 REFUSAL_MESSAGE = (
     "I don't have guidance on that in the documents I can search. "
@@ -93,6 +108,12 @@ class SearchResponse(BaseModel):
     best_score: float
 
 
+class UploadResponse(BaseModel):
+    source: str
+    chunks: int
+    characters: int
+
+
 def _load_index(index_path: str | Path) -> HybridIndex:
     path = Path(index_path)
     if path.is_file():
@@ -141,8 +162,11 @@ def create_app(
     query_log = log_path if log_path is not None else os.getenv(
         "RAG_QUERY_LOG", DEFAULT_QUERY_LOG
     )
+    upload_max_bytes = int(
+        float(os.getenv("RAG_UPLOAD_MAX_MB", DEFAULT_UPLOAD_MAX_MB)) * 1024 * 1024
+    )
 
-    app = FastAPI(title="Fraud Docs RAG", version="0.2.0")
+    app = FastAPI(title="Fraud Docs RAG", version="0.3.0")
     app.state.client = client
     app.state.index = index
     app.state.refusal_threshold = threshold
@@ -153,6 +177,10 @@ def create_app(
         embedding = client.embed_one(question)
         sources = {source} if source else None
         return index.search(question, embedding, k=k, fusion=fusion, sources=sources)
+
+    @app.get("/", response_class=HTMLResponse)
+    def home() -> str:
+        return INDEX_HTML
 
     @app.get("/health")
     def health() -> dict:
@@ -165,6 +193,67 @@ def create_app(
             "fusion": fusion,
             "rerank": rerank_enabled,
         }
+
+    def _unique_source(filename: str) -> str:
+        """File name, suffixed ' (2)', ' (3)', … if already indexed."""
+        existing = {c.source for c in index.chunks}
+        if filename not in existing:
+            return filename
+        stem, dot, suffix = filename.rpartition(".")
+        n = 2
+        while True:
+            candidate = f"{stem} ({n}){dot}{suffix}" if dot else f"{filename} ({n})"
+            if candidate not in existing:
+                return candidate
+            n += 1
+
+    @app.post("/upload", response_model=UploadResponse)
+    async def upload(file: UploadFile = File(...)) -> UploadResponse:
+        filename = Path(file.filename or "").name
+        suffix = Path(filename).suffix.lower()
+        if suffix not in SUPPORTED_SUFFIXES:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"unsupported document format: {suffix or '(none)'} "
+                    f"(supported: {', '.join(sorted(SUPPORTED_SUFFIXES))})"
+                ),
+            )
+        data = await file.read()
+        if len(data) > upload_max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"file is larger than the {upload_max_bytes // (1024 * 1024)} MB upload limit",
+            )
+        # The extractors are path-based (they dispatch on the suffix and
+        # the parser libraries want real files), so stage the bytes in a
+        # temp file with the original name and remove it afterwards.
+        with tempfile.TemporaryDirectory() as tmp:
+            staged = Path(tmp) / filename
+            staged.write_bytes(data)
+            try:
+                text = extract_text(staged)
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=400, detail=f"could not read {filename}: {exc}"
+                ) from exc
+        if not text.strip():
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"no readable text in {filename} — if it is a scanned "
+                    "document, note this app does not OCR images"
+                ),
+            )
+        source = _unique_source(filename)
+        pieces = chunk_text(text, strategy=UPLOAD_CHUNK_STRATEGY)
+        chunks = [
+            Chunk(text=piece, source=source, chunk_index=i,
+                  metadata={"strategy": UPLOAD_CHUNK_STRATEGY, "origin": "upload"})
+            for i, piece in enumerate(pieces)
+        ]
+        index.add(chunks, client.embed([c.text for c in chunks]))
+        return UploadResponse(source=source, chunks=len(chunks), characters=len(text))
 
     @app.post("/search", response_model=SearchResponse)
     def search(request: SearchRequest) -> SearchResponse:

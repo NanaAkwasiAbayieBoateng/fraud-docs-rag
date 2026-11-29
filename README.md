@@ -39,7 +39,9 @@ pip install -r requirements-dev.txt
 pytest -q
 ```
 
-Then ask a question:
+Then ask a question — in the browser, open **http://localhost:8000/**
+for the upload-and-ask UI (upload a document, then ask questions about
+it), or from the command line:
 
 ```bash
 curl -s http://localhost:8000/health
@@ -104,12 +106,14 @@ docker run --rm -p 8000:8000 -e OLLAMA_HOST=http://host.docker.internal:11434 fr
 - `rag_app/ingest.py` — loads every supported document in a folder (a file that fails to parse is skipped with a warning), chunks, embeds, saves the index (JSON or SQLite, by output suffix).
 - `rag_app/rerank.py` — optional second-stage reranker (`RAG_RERANK=1`): re-scores the top candidates by query-term coverage before they reach the prompt. A cross-encoder slots in behind the same interface.
 - `rag_app/evaluate.py` — recall@k, MRR, and refusal accuracy against the eval set.
-- `rag_app/main.py` — FastAPI app: `GET /health`, `POST /ask`, `POST /search`. Answers only from retrieved passages, returns citations, refuses when the top hit's cosine similarity is below `RAG_REFUSAL_THRESHOLD` (default 0.25), and logs every question to the query log.
+- `rag_app/main.py` — FastAPI app: `GET /` (browser UI), `GET /health`, `POST /ask`, `POST /search`, `POST /upload`. Answers only from retrieved passages, returns citations, refuses when the top hit's cosine similarity is below `RAG_REFUSAL_THRESHOLD` (default 0.25), and logs every question to the query log.
+- `rag_app/web.py` — the browser UI served at `GET /`: a single self-contained HTML page (no build step, no external assets). Upload a document (drag-and-drop or file picker), then ask questions about it.
+- `POST /upload` — accepts one document in any supported format (`.md`, `.txt`, `.pdf`, `.docx`, `.xlsx`, `.csv`, up to `RAG_UPLOAD_MAX_MB`, default 10), extracts and chunks its text (`structure_aware`), embeds it, and adds it to the live index under the file's name. From then on it is searchable like any corpus document; the UI asks with `source` set to the upload by default, so answers come from your document alone (a checkbox widens to all documents).
 
 Configuration is via environment variables — see `.env.example`
 (`OLLAMA_HOST`, `OLLAMA_MODEL`, `OLLAMA_EMBED_MODEL`, `RAG_INDEX_PATH`,
 `RAG_TOP_K`, `RAG_REFUSAL_THRESHOLD`, `RAG_FUSION`, `RAG_RERANK`,
-`RAG_QUERY_LOG`, `RAG_FAKE_LLM`).
+`RAG_QUERY_LOG`, `RAG_UPLOAD_MAX_MB`, `RAG_FAKE_LLM`).
 
 CI (`.github/workflows/ci.yml`) runs the tests, the offline eval, and a
 Docker build + container smoke test on every push.
@@ -123,7 +127,7 @@ Docker build + container smoke test on every push.
 5. **Evaluation set first:** 30–50 questions with known source passages; recall@k and MRR before any tuning. *(Scaffold: 33 questions including refusal cases; grow with the real corpus.)*
 6. **Retrieval:** vector-only baseline → hybrid search (BM25 + vector) → reranker, re-measuring after each change. *(Scaffold: hybrid done with linear and RRF fusion compared in the eval report; a lexical reranker is implemented behind a swap-in interface — a cross-encoder is the production upgrade.)*
 7. **Generation:** answers only from retrieved passages, with citations and explicit refusal when evidence is missing. *(Done in the scaffold.)*
-8. **Serving:** FastAPI + a minimal UI, deployed; index/model versions visible. *(Scaffold: FastAPI + `/health` reporting models and index size; UI and deployment next.)*
+8. **Serving:** FastAPI + a minimal UI, deployed; index/model versions visible. *(Scaffold: FastAPI + `/health` reporting models and index size; the upload-and-ask UI is served at `GET /`; hosted deployment next.)*
 9. **Monitoring:** log low-confidence and refused queries; weekly sampling with an LLM judge. *(Scaffold: the JSONL query log is in; the LLM-judge sampling is next.)*
 
 ## Done when
@@ -132,4 +136,4 @@ A live URL plus a written eval report comparing chunking and retrieval variants 
 
 ## Stack
 
-Python · FastAPI · Ollama (llama3.1:8b + nomic-embed-text) · numpy · rank_bm25 · pypdf · python-docx · openpyxl · Docker · GitHub Actions CI
+Python · FastAPI · Ollama (llama3.1:8b + nomic-embed-text) · numpy · rank_bm25 · pypdf · python-docx · openpyxl · python-multipart · Docker · GitHub Actions CI
