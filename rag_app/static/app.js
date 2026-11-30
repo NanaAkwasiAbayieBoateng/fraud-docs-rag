@@ -85,6 +85,7 @@ async function ask() {
   const question = document.getElementById('question').value.trim();
   if (!question) return;
   askStatus.textContent = 'Searching…';
+  askStatus.className = 'status';
   answerEl.textContent = '';
   citationsEl.innerHTML = '';
   const payload = { question: question };
@@ -98,7 +99,7 @@ async function ask() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
-    const body = await resp.json();
+    const body = await resp.json().catch(() => ({}));
     if (!resp.ok) throw new Error(body.detail || ('HTTP ' + resp.status));
     askStatus.textContent = body.refused
       ? 'No answer — the documents do not cover this (best match score ' +

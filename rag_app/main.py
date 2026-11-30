@@ -32,6 +32,7 @@ Run:
 from __future__ import annotations
 
 import json
+import math
 import os
 import tempfile
 from datetime import datetime, timezone
@@ -40,7 +41,7 @@ from pathlib import Path
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from rag_app.chunking import chunk_text
 from rag_app.documents import SUPPORTED_SUFFIXES, extract_text
@@ -76,8 +77,16 @@ SYSTEM_PROMPT = (
 
 class AskRequest(BaseModel):
     question: str = Field(min_length=1)
-    k: int | None = None
+    k: int | None = Field(default=None, ge=1, le=100)
     source: str | None = None  # restrict retrieval to one document
+
+    @field_validator("question")
+    @classmethod
+    def question_not_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("question must not be blank")
+        return value
 
 
 class Citation(BaseModel):
@@ -96,8 +105,16 @@ class AskResponse(BaseModel):
 
 class SearchRequest(BaseModel):
     question: str = Field(min_length=1)
-    k: int | None = None
+    k: int | None = Field(default=None, ge=1, le=100)
     source: str | None = None
+
+    @field_validator("question")
+    @classmethod
+    def question_not_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("question must not be blank")
+        return value
 
 
 class SearchHit(BaseModel):
@@ -157,7 +174,18 @@ def create_app(
         if refusal_threshold is not None
         else float(os.getenv("RAG_REFUSAL_THRESHOLD", DEFAULT_REFUSAL_THRESHOLD))
     )
-    top_k_default = int(os.getenv("RAG_TOP_K", DEFAULT_TOP_K))
+    try:
+        top_k_default = int(os.getenv("RAG_TOP_K", DEFAULT_TOP_K))
+        threshold = float(threshold)
+        upload_max_mb = float(os.getenv("RAG_UPLOAD_MAX_MB", DEFAULT_UPLOAD_MAX_MB))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("invalid numeric RAG environment configuration") from exc
+    if top_k_default <= 0 or top_k_default > 100:
+        raise ValueError("RAG_TOP_K must be between 1 and 100")
+    if not math.isfinite(threshold) or threshold < 0 or threshold > 1:
+        raise ValueError("RAG_REFUSAL_THRESHOLD must be between 0 and 1")
+    if not math.isfinite(upload_max_mb) or upload_max_mb <= 0:
+        raise ValueError("RAG_UPLOAD_MAX_MB must be greater than zero")
     fusion = fusion or os.getenv("RAG_FUSION", DEFAULT_FUSION)
     if fusion not in ("linear", "rrf"):
         raise ValueError(f"unknown fusion strategy: {fusion!r}")
@@ -168,9 +196,7 @@ def create_app(
     query_log = log_path if log_path is not None else os.getenv(
         "RAG_QUERY_LOG", DEFAULT_QUERY_LOG
     )
-    upload_max_bytes = int(
-        float(os.getenv("RAG_UPLOAD_MAX_MB", DEFAULT_UPLOAD_MAX_MB)) * 1024 * 1024
-    )
+    upload_max_bytes = int(upload_max_mb * 1024 * 1024)
 
     app = FastAPI(title="Fraud Docs RAG", version="0.3.0")
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
@@ -207,17 +233,23 @@ def create_app(
         existing = {c.source for c in index.chunks}
         if filename not in existing:
             return filename
-        stem, dot, suffix = filename.rpartition(".")
+        path = Path(filename)
+        if path.suffix and not filename.startswith("."):
+            stem, suffix = path.stem, path.suffix
+        else:
+            stem, suffix = filename, ""
         n = 2
         while True:
-            candidate = f"{stem} ({n}){dot}{suffix}" if dot else f"{filename} ({n})"
+            candidate = f"{stem} ({n}){suffix}" if suffix else f"{filename} ({n})"
             if candidate not in existing:
                 return candidate
             n += 1
 
     @app.post("/upload", response_model=UploadResponse)
     async def upload(file: UploadFile = File(...)) -> UploadResponse:
-        filename = Path(file.filename or "").name
+        filename = Path((file.filename or "").replace("\\", "/")).name
+        if not filename:
+            raise HTTPException(status_code=400, detail="a filename is required")
         suffix = Path(filename).suffix.lower()
         if suffix not in SUPPORTED_SUFFIXES:
             raise HTTPException(
@@ -227,7 +259,17 @@ def create_app(
                     f"(supported: {', '.join(sorted(SUPPORTED_SUFFIXES))})"
                 ),
             )
-        data = await file.read()
+        data = bytearray()
+        while True:
+            chunk = await file.read(1024 * 1024)
+            if not chunk:
+                break
+            if len(data) + len(chunk) > upload_max_bytes:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"file is larger than the {upload_max_bytes // (1024 * 1024)} MB upload limit",
+                )
+            data.extend(chunk)
         if len(data) > upload_max_bytes:
             raise HTTPException(
                 status_code=413,
@@ -255,6 +297,11 @@ def create_app(
             )
         source = _unique_source(filename)
         pieces = chunk_text(text, strategy=UPLOAD_CHUNK_STRATEGY)
+        if not pieces:
+            raise HTTPException(
+                status_code=400,
+                detail=f"no usable text chunks could be created from {filename}",
+            )
         chunks = [
             Chunk(text=piece, source=source, chunk_index=i,
                   metadata={"strategy": UPLOAD_CHUNK_STRATEGY, "origin": "upload"})

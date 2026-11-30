@@ -57,6 +57,13 @@ def evaluate_index(index, client, eval_set: list[dict], k: int = 5,
     ``evaluate_refusals``.
     """
     sourced = [item for item in eval_set if item.get("source")]
+    if not sourced:
+        return {
+            "recall@1": 0.0,
+            "recall@3": 0.0,
+            "recall@5": 0.0,
+            "mrr": 0.0,
+        }
     rankings = []
     for item in sourced:
         embedding = client.embed_one(item["question"])

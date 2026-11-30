@@ -70,9 +70,17 @@ class HybridIndex:
         self.chunks: list[Chunk] = list(chunks or [])
         if embeddings is not None and len(embeddings) != len(self.chunks):
             raise ValueError("embeddings and chunks must have the same length")
-        self._embeddings: np.ndarray | None = (
-            np.asarray(embeddings, dtype=np.float64) if embeddings is not None else None
-        )
+        if embeddings is not None:
+            array = np.asarray(embeddings, dtype=np.float64)
+            if len(self.chunks) == 0 and array.size == 0:
+                array = np.empty((0, 0), dtype=np.float64)
+            if array.ndim != 2:
+                raise ValueError("embeddings must be a two-dimensional sequence")
+            if not np.all(np.isfinite(array)):
+                raise ValueError("embeddings must contain only finite values")
+            self._embeddings: np.ndarray | None = array
+        else:
+            self._embeddings = None
         self._bm25: BM25Okapi | None = None
         if self.chunks:
             self._build_bm25()
@@ -87,8 +95,20 @@ class HybridIndex:
     def add(self, chunks: Sequence[Chunk], embeddings: Sequence[Sequence[float]]) -> None:
         if len(chunks) != len(embeddings):
             raise ValueError("chunks and embeddings must have the same length")
+        if not chunks:
+            return
         self.chunks.extend(chunks)
         new = np.asarray(embeddings, dtype=np.float64)
+        if new.size and new.ndim != 2:
+            raise ValueError("embeddings must be a two-dimensional sequence")
+        if not np.all(np.isfinite(new)):
+            raise ValueError("embeddings must contain only finite values")
+        if self._embeddings is not None and new.size:
+            if new.shape[1] != self._embeddings.shape[1]:
+                raise ValueError("new embeddings have a different dimension")
+        elif new.size:
+            if len(chunks) != new.shape[0]:
+                raise ValueError("chunks and embeddings must have the same length")
         self._embeddings = new if self._embeddings is None else np.vstack([self._embeddings, new])
         if self.chunks:
             self._build_bm25()
@@ -98,6 +118,10 @@ class HybridIndex:
         if self._embeddings is None or not len(self.chunks):
             return np.zeros(len(self.chunks))
         q = np.asarray(query_embedding, dtype=np.float64)
+        if q.ndim != 1:
+            raise ValueError("query embedding must be one-dimensional")
+        if q.shape[0] != self._embeddings.shape[1]:
+            raise ValueError("query embedding has a different dimension")
         q_norm = np.linalg.norm(q)
         doc_norms = np.linalg.norm(self._embeddings, axis=1)
         denom = doc_norms * q_norm
@@ -157,6 +181,8 @@ class HybridIndex:
         """
         if fusion not in ("linear", "rrf"):
             raise ValueError(f"unknown fusion strategy: {fusion!r}")
+        if k <= 0:
+            raise ValueError("k must be greater than zero")
         if not len(self.chunks):
             return []
         candidates = np.arange(len(self.chunks))

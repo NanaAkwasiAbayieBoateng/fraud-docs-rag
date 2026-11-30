@@ -17,6 +17,12 @@ def fixed_size(
     text: str, chunk_size: int = DEFAULT_CHUNK_SIZE, overlap: int = DEFAULT_OVERLAP
 ) -> list[str]:
     """Sliding character window with overlap; breaks on whitespace when close."""
+    if chunk_size <= 0:
+        raise ValueError("chunk_size must be greater than zero")
+    if overlap < 0:
+        overlap = 0
+    elif overlap >= chunk_size:
+        overlap = chunk_size - 1
     text = text.strip()
     if not text:
         return []
@@ -72,6 +78,12 @@ def recursive(
     text: str, chunk_size: int = DEFAULT_CHUNK_SIZE, overlap: int = DEFAULT_OVERLAP
 ) -> list[str]:
     """Split on paragraph/sentence boundaries, then pack pieces into chunks."""
+    if chunk_size <= 0:
+        raise ValueError("chunk_size must be greater than zero")
+    if overlap < 0:
+        overlap = 0
+    elif overlap >= chunk_size:
+        overlap = chunk_size - 1
     text = text.strip()
     if not text:
         return []
@@ -107,6 +119,12 @@ def structure_aware(
     each still prefixed with the section heading so context survives.
     Documents without headings degrade to a single fixed-size pass.
     """
+    if chunk_size <= 0:
+        raise ValueError("chunk_size must be greater than zero")
+    if overlap < 0:
+        overlap = 0
+    elif overlap >= chunk_size:
+        overlap = chunk_size - 1
     lines = text.strip().splitlines()
     sections: list[tuple[str, str]] = []
     heading_stack: list[str] = []

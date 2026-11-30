@@ -73,7 +73,10 @@ class OllamaClient:
             )
             resp.raise_for_status()
             data = resp.json()
-        return data["embeddings"]
+        embeddings = data.get("embeddings")
+        if not isinstance(embeddings, list) or len(embeddings) != len(texts):
+            raise RuntimeError("Ollama returned an invalid embeddings response")
+        return embeddings
 
     def embed_one(self, text: str) -> list[float]:
         return self.embed([text])[0]
@@ -94,7 +97,11 @@ class OllamaClient:
             )
             resp.raise_for_status()
             data = resp.json()
-        return data["message"]["content"]
+        message = data.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, str):
+            raise RuntimeError("Ollama returned an invalid chat response")
+        return content
 
 
 class FakeOllamaClient:
