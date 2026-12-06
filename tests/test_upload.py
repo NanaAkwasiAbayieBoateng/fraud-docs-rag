@@ -141,3 +141,25 @@ def test_upload_returns_502_when_ollama_embed_fails():
     )
     assert resp.status_code == 502
     assert "unreachable" in resp.json()["detail"]
+
+
+def test_upload_aes_encrypted_pdf_succeeds(client, tmp_path):
+    from pathlib import Path
+    from pypdf import PdfReader, PdfWriter
+
+    fixture_pdf = Path(__file__).parent / "fixtures" / "guidance.pdf"
+    writer = PdfWriter()
+    writer.append(PdfReader(str(fixture_pdf)))
+    writer.encrypt(user_password="", owner_password="owner-secret", algorithm="AES-256")
+    pdf_path = tmp_path / "Transcript (1).pdf"
+    with pdf_path.open("wb") as fh:
+        writer.write(fh)
+
+    resp = client.post(
+        "/upload",
+        files={"file": ("Transcript (1).pdf", pdf_path.read_bytes(), "application/pdf")},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["source"] == "Transcript (1).pdf"
+    assert body["chunks"] >= 1

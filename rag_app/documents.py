@@ -29,6 +29,8 @@ def _read_pdf(path: Path) -> str:
     from pypdf import PdfReader
 
     reader = PdfReader(str(path))
+    if reader.is_encrypted and not reader.decrypt(""):
+        raise ValueError("PDF is password-protected")
     parts = []
     for i, page in enumerate(reader.pages):
         text = (page.extract_text() or "").strip()

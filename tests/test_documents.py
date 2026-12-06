@@ -72,6 +72,34 @@ def test_pdf_text_extracted_with_page_headings():
     assert "3-D Secure liability shift" in text
 
 
+def test_aes_encrypted_pdf_with_empty_user_password_extracts(tmp_path):
+    from pypdf import PdfReader, PdfWriter
+
+    writer = PdfWriter()
+    writer.append(PdfReader(str(FIXTURE_PDF)))
+    writer.encrypt(user_password="", owner_password="owner-secret", algorithm="AES-256")
+    encrypted = tmp_path / "Transcript (1).pdf"
+    with encrypted.open("wb") as fh:
+        writer.write(fh)
+
+    text = extract_text(encrypted)
+    assert "Chargeback Fraud Guidance" in text
+
+
+def test_password_protected_pdf_raises(tmp_path):
+    from pypdf import PdfReader, PdfWriter
+
+    writer = PdfWriter()
+    writer.append(PdfReader(str(FIXTURE_PDF)))
+    writer.encrypt(user_password="secret", owner_password="owner-secret", algorithm="AES-256")
+    locked = tmp_path / "locked.pdf"
+    with locked.open("wb") as fh:
+        writer.write(fh)
+
+    with pytest.raises(ValueError, match="password-protected"):
+        extract_text(locked)
+
+
 def test_unsupported_format_raises(tmp_path):
     p = tmp_path / "legacy.doc"
     p.write_bytes(b"\xd0\xcf\x11\xe0")

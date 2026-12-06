@@ -48,7 +48,8 @@ real RAG system: ingest → chunk → embed → retrieve → answer → evaluate
 
 The dependency list is still short: `fastapi`, `uvicorn`, `httpx`,
 `pydantic`, `numpy`, `rank_bm25`, plus one parser per document format
-— `pypdf`, `python-docx`, `openpyxl` — all pinned in
+— `pypdf` (with `cryptography` for AES-encrypted PDFs), `python-docx`,
+`openpyxl` — all pinned in
 `requirements.txt`, which is also exactly what the Docker image
 installs. `pytest` lives in `requirements-dev.txt`, so the test
 runner never ships in the image.
@@ -236,10 +237,12 @@ reason codes, and CSV exports — so ingestion starts here, with one
 `extract_text(path)` function dispatching on file suffix:
 
 - **`.md` / `.txt`** — read as-is.
-- **`.pdf`** (pypdf) — text extracted page by page, each page under
-  a `## Page N` heading, so the structure-aware chunker keeps page
-  context in every chunk. Scanned-image PDFs extract nothing (there
-  is no text layer); OCR is deliberately out of scope.
+- **`.pdf`** (pypdf + cryptography) — text extracted page by page, each
+  page under a `## Page N` heading, so the structure-aware chunker keeps
+  page context in every chunk. Owner-restricted AES-encrypted PDFs with
+  an empty user password decrypt automatically; user-password-locked
+  PDFs raise a clear error, and scanned-image PDFs extract nothing
+  (there is no text layer); OCR is deliberately out of scope.
 - **`.docx`** (python-docx) — paragraphs in order, then table rows
   rendered as `cell | cell | cell`.
 - **`.xlsx`** (openpyxl) — one section per sheet under a
@@ -485,10 +488,10 @@ the closing section below). It's committed to the repo on purpose —
 the evaluation report is a first-class output of the project, not a
 by-product. Re-running the script overwrites it.
 
-### `tests/` — 54 tests, no Ollama required
+### `tests/` — 57 tests, no Ollama required
 
 Every test injects `FakeOllamaClient`, so the suite runs offline in
-seconds (`pytest -q` → 54 passed):
+seconds (`pytest -q` → 57 passed):
 
 - **`test_chunking.py`** (8 tests) — all three strategies return
   non-empty chunks; fixed-size respects its size limit and handles
@@ -525,14 +528,16 @@ seconds (`pytest -q` → 54 passed):
 - **`test_rerank.py`** (2 tests) — the lexical reranker promotes a
   chunk covering the whole query over a higher-scored chunk covering
   part of it, and the exact-phrase bonus wins at k=1.
-- **`test_documents.py`** (7 tests) — one per format, against real
+- **`test_documents.py`** (9 tests) — one per format, against real
   files: text/Markdown pass through; CSV rows render with their
   headers; a generated .docx yields its paragraphs and table; a
   generated .xlsx renders its data sheet and skips the empty one; a
-  committed two-page PDF fixture extracts with page headings; a
+  committed two-page PDF fixture extracts with page headings; an
+  AES-256 encrypted PDF with an empty user password decrypts and
+  extracts; a user-password-protected PDF raises a clear error; a
   legacy .doc raises the unsupported-format error; and a folder
   containing one corrupt PDF still loads its good document.
-- **`test_upload.py`** (10 tests) — the UI and the upload path, again
+- **`test_upload.py`** (11 tests) — the UI and the upload path, again
   through `TestClient`: `GET /` serves the template with its drop
   zone and history section; the static CSS and JS are served at
   `/static` with the expected contents;
@@ -541,17 +546,19 @@ seconds (`pytest -q` → 54 passed):
   gets the ` (2)` suffix; a legacy .doc is refused with a 400; a
   textless file is refused with the no-OCR message; an oversized file
   gets a 413 (with the cap shrunk via `RAG_UPLOAD_MAX_MB`); a CSV
-  upload is indexed like any other format; and `/upload` returns `502`
-  with error details if Ollama embedding fails.
+  upload is indexed like any other format; an AES-encrypted PDF upload
+  succeeds; and `/upload` returns `502` with error details if Ollama
+  embedding fails.
 
 ### `requirements.txt` and `requirements-dev.txt`
 
 `requirements.txt` is the runtime list, and since the Docker work it
-is pinned and runtime-only — eleven lines: `fastapi`, `uvicorn` (the
+is pinned and runtime-only — twelve lines: `fastapi`, `uvicorn` (the
 server), `jinja2` (the template engine for the UI), `python-multipart`
 (FastAPI's form parsing, which the upload endpoint needs), `httpx`,
 `pydantic` (FastAPI's validation layer), `numpy`, `rank_bm25`, and
-the three document parsers (`pypdf`, `python-docx`, `openpyxl`).
+the three document parsers (`pypdf`, plus `cryptography` for
+AES-encrypted PDFs, `python-docx`, `openpyxl`).
 Pinning matters more once a Dockerfile installs the file: the image
 you build next month should be the image you tested.
 
