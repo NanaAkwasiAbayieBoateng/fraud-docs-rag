@@ -2,15 +2,22 @@
 #
 #   docker compose up --build
 #
-# First run pulls the two Ollama models (~5 GB total) via the one-shot
-# ollama-pull service; the app waits for that to finish before starting,
-# and builds its search index from the sample docs on first start.
+# First run pulls the two Ollama models (~2.3 GB total with the default
+# llama3.2:3b + nomic-embed-text) via the one-shot ollama-pull service;
+# the app waits for that to finish before starting, and builds its search
+# index from the sample docs on first start. Override OLLAMA_MODEL /
+# OLLAMA_EMBED_MODEL in your shell or .env to use larger models (e.g.
+# llama3.1:8b on machines with >= 16 GB RAM).
 # Models persist in the ollama_models volume, so later runs start fast.
 # The app is then at http://localhost:8000 (GET /health, POST /ask).
 
 services:
   ollama:
     image: ollama/ollama:latest
+    environment:
+      # Keep at most one model loaded at a time so embed + chat models
+      # do not exhaust Docker Desktop's VM memory limit simultaneously.
+      OLLAMA_MAX_LOADED_MODELS: "1"
     volumes:
       - ollama_models:/root/.ollama
     ports:
@@ -22,7 +29,9 @@ services:
       - ollama
     environment:
       OLLAMA_HOST: http://ollama:11434
-    entrypoint: ["sh", "-c", "ollama pull llama3.1:8b && ollama pull nomic-embed-text"]
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:3b}
+      OLLAMA_EMBED_MODEL: ${OLLAMA_EMBED_MODEL:-nomic-embed-text}
+    entrypoint: ["sh", "-c", "ollama pull \"$$OLLAMA_MODEL\" && ollama pull \"$$OLLAMA_EMBED_MODEL\""]
     restart: "no"
 
   app:
@@ -32,6 +41,8 @@ services:
         condition: service_completed_successfully
     environment:
       OLLAMA_HOST: http://ollama:11434
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:3b}
+      OLLAMA_EMBED_MODEL: ${OLLAMA_EMBED_MODEL:-nomic-embed-text}
     ports:
       - "8000:8000"
 

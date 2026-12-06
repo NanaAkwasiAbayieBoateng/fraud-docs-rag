@@ -3,7 +3,7 @@ from fastapi.testclient import TestClient
 
 from rag_app.index import Chunk, HybridIndex
 from rag_app.main import REFUSAL_MESSAGE, create_app
-from rag_app.ollama_client import FakeOllamaClient
+from rag_app.ollama_client import FakeOllamaClient, OllamaClient, OllamaError
 
 DOCS = [
     ("app_scams.md",
@@ -123,3 +123,55 @@ def test_rrf_app_health_reports_fusion():
     tc = TestClient(_two_doc_app(log_path="", fusion="rrf"))
     body = tc.get("/health").json()
     assert body["fusion"] == "rrf"
+
+
+def test_ask_returns_502_with_detail_on_ollama_chat_failure():
+    class FailingChatClient(FakeOllamaClient):
+        def chat(self, prompt: str, system: str | None = None) -> str:
+            raise OllamaError("Ollama error (500): llama-server process has terminated: signal: killed")
+
+    chunks = [Chunk(text=text, source=source, chunk_index=0) for source, text in DOCS]
+    fake = FailingChatClient()
+    index = HybridIndex(chunks=chunks, embeddings=fake.embed([c.text for c in chunks]))
+    tc = TestClient(create_app(client=fake, index=index, refusal_threshold=0.25, log_path=""))
+
+    resp = tc.post("/ask", json={"question": "What is an authorized push payment scam?"})
+    assert resp.status_code == 502
+    assert "signal: killed" in resp.json()["detail"]
+
+
+def test_search_returns_502_with_detail_on_ollama_embed_failure():
+    class FailingEmbedClient(FakeOllamaClient):
+        def embed_one(self, text: str) -> list[float]:
+            raise OllamaError("Ollama request failed (http://ollama:11434/api/embed): connection refused")
+
+    chunks = [Chunk(text=text, source=source, chunk_index=0) for source, text in DOCS]
+    index = HybridIndex(chunks=chunks, embeddings=FakeOllamaClient().embed([c.text for c in chunks]))
+    tc = TestClient(create_app(client=FailingEmbedClient(), index=index, log_path=""))
+
+    resp = tc.post("/search", json={"question": "What is a money mule?"})
+    assert resp.status_code == 502
+    assert "connection refused" in resp.json()["detail"]
+
+
+def test_ollama_client_extracts_error_message_and_oom_hint(monkeypatch):
+    import httpx
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            500,
+            json={"error": "llama-server process has terminated: signal: killed"},
+        )
+
+    transport = httpx.MockTransport(handler)
+    real_client_cls = httpx.Client
+    monkeypatch.setattr(
+        httpx,
+        "Client",
+        lambda **kwargs: real_client_cls(transport=transport, **{k: v for k, v in kwargs.items() if k != "transport"}),
+    )
+
+    client = OllamaClient(host="http://ollama:11434")
+    with pytest.raises(OllamaError, match="signal: killed") as exc_info:
+        client.chat("hello")
+    assert "smaller OLLAMA_MODEL" in str(exc_info.value)

@@ -38,6 +38,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+import httpx
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -46,7 +47,7 @@ from pydantic import BaseModel, Field, field_validator
 from rag_app.chunking import chunk_text
 from rag_app.documents import SUPPORTED_SUFFIXES, extract_text
 from rag_app.index import Chunk, HybridIndex
-from rag_app.ollama_client import OllamaClient, make_client
+from rag_app.ollama_client import OllamaClient, OllamaError, make_client
 from rag_app.rerank import LexicalReranker
 
 _PACKAGE_DIR = Path(__file__).parent
@@ -207,8 +208,17 @@ def create_app(
     app.state.fusion = fusion
     app.state.rerank = rerank_enabled
 
+    def _embed_many(texts: list[str]):
+        try:
+            return client.embed(texts)
+        except (OllamaError, httpx.HTTPError, RuntimeError) as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
     def _retrieve(question: str, k: int, source: str | None):
-        embedding = client.embed_one(question)
+        try:
+            embedding = client.embed_one(question)
+        except (OllamaError, httpx.HTTPError, RuntimeError) as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
         sources = {source} if source else None
         return index.search(question, embedding, k=k, fusion=fusion, sources=sources)
 
@@ -307,7 +317,7 @@ def create_app(
                   metadata={"strategy": UPLOAD_CHUNK_STRATEGY, "origin": "upload"})
             for i, piece in enumerate(pieces)
         ]
-        index.add(chunks, client.embed([c.text for c in chunks]))
+        index.add(chunks, _embed_many([c.text for c in chunks]))
         return UploadResponse(source=source, chunks=len(chunks), characters=len(text))
 
     @app.post("/search", response_model=SearchResponse)
@@ -361,7 +371,10 @@ def create_app(
             for i, r in enumerate(results)
         )
         prompt = f"Passages:\n{passages}\n\nQuestion: {request.question}"
-        answer = client.chat(prompt, system=SYSTEM_PROMPT)
+        try:
+            answer = client.chat(prompt, system=SYSTEM_PROMPT)
+        except (OllamaError, httpx.HTTPError, RuntimeError) as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
         citations = [
             Citation(
                 source=r.chunk.source,

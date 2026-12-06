@@ -3,7 +3,7 @@
 **Status:** Scaffold built — runnable · **Roadmap stage:** Intermediate (Project P3)
 Part of the [ML / AI Engineer Roadmap](https://github.com/NanaAkwasiAbayieBoateng/ai-ml-engineer-roadmap) — full plan in the roadmap's [P3 deep-dive](https://github.com/NanaAkwasiAbayieBoateng/ai-ml-engineer-roadmap/blob/main/projects/p3-rag-application.md).
 
-A retrieval-augmented generation app over fraud/AML documents, with measured retrieval quality. The evaluation report is a first-class deliverable. All LLM work runs locally on [Ollama](https://ollama.com) — free and open source, no API keys: chat model `llama3.1:8b`, embedding model `nomic-embed-text` (both configurable via `OLLAMA_MODEL` / `OLLAMA_EMBED_MODEL`).
+A retrieval-augmented generation app over fraud/AML documents, with measured retrieval quality. The evaluation report is a first-class deliverable. All LLM work runs locally on [Ollama](https://ollama.com) — free and open source, no API keys: chat model `llama3.2:3b` (fits comfortably on 8 GB laptops; set `OLLAMA_MODEL=llama3.1:8b` on machines with more RAM), embedding model `nomic-embed-text` (both configurable via `OLLAMA_MODEL` / `OLLAMA_EMBED_MODEL`).
 
 Ships with seven short sample documents (`data/sample_docs/`: APP scams, money mules, card-not-present fraud, phishing/smishing, account takeover, crypto & investment scams, plus a chargeback reason-code table as a CSV) and a 33-question eval set (`data/eval_set.json`) — 29 questions mapped to their source document plus 4 off-topic refusal cases — so it runs out of the box.
 
@@ -22,7 +22,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 
 # 3. Pull the Ollama models (Ollama must be installed and running)
-ollama pull llama3.1:8b
+ollama pull llama3.2:3b
 ollama pull nomic-embed-text
 
 # 4. Build the index from the sample documents
@@ -81,14 +81,19 @@ No local Python or Ollama install needed — the compose stack runs both:
 docker compose up --build
 ```
 
-First run pulls the two Ollama models (~5 GB) via a one-shot
-`ollama-pull` service; the app waits for it, then serves at
-http://localhost:8000 (`GET /health`, `POST /ask`). On that first start
-the app also builds its search index from the sample docs (a fresh
-clone has none — `data/index.json` is generated, not committed).
-Models persist in a named volume, so later runs start fast.
-`docker compose down` stops the stack (add `-v` to also delete the
-downloaded models).
+First run pulls the two Ollama models (~2.3 GB total with the default
+`llama3.2:3b` + `nomic-embed-text`) via a one-shot `ollama-pull`
+service; the app waits for it, then serves at http://localhost:8000
+(`GET /health`, `POST /ask`). The `ollama` service sets
+`OLLAMA_MAX_LOADED_MODELS=1` so the embedding and chat models don't
+exhaust Docker Desktop's VM memory limit simultaneously, and both
+`ollama-pull` and `app` honour `OLLAMA_MODEL` / `OLLAMA_EMBED_MODEL`
+from your shell or `.env` (for example `OLLAMA_MODEL=llama3.1:8b` on
+machines with >= 16 GB RAM). On that first start the app also builds
+its search index from the sample docs (a fresh clone has none —
+`data/index.json` is generated, not committed). Models persist in a
+named volume, so later runs start fast. `docker compose down` stops
+the stack (add `-v` to also delete the downloaded models).
 
 App image only, against an Ollama already running on your machine:
 
@@ -99,14 +104,14 @@ docker run --rm -p 8000:8000 -e OLLAMA_HOST=http://host.docker.internal:11434 fr
 
 ## How it works
 
-- `rag_app/ollama_client.py` — Ollama HTTP client (chat + embed) and a deterministic `FakeOllamaClient` for tests/offline runs.
+- `rag_app/ollama_client.py` — Ollama HTTP client (chat + embed, default `llama3.2:3b` + `nomic-embed-text`), `OllamaError` translation for transport/API failures (with an OOM hint when Ollama reports `signal: killed`), and a deterministic `FakeOllamaClient` for tests/offline runs.
 - `rag_app/chunking.py` — three chunking strategies: `fixed_size` (sliding window with overlap), `recursive` (paragraph/sentence aware), `structure_aware` (one chunk per heading section).
 - `rag_app/index.py` — hybrid index: numpy cosine vector store + BM25 (`rank_bm25`), two fusion strategies (linear score fusion, or Reciprocal Rank Fusion with `fusion="rrf"`), optional per-document filtering, and two persistence backends behind `save_to`/`load_from` — one JSON file, or SQLite when the path ends in `.db`/`.sqlite`.
 - `rag_app/documents.py` — format extraction: `.md`, `.txt`, `.pdf`, `.docx`, `.xlsx`, `.csv` normalised to text (tables become `header: value` lines; PDFs and spreadsheets keep `##` headings for the structure-aware chunker). Legacy `.doc`/`.xls` are not supported.
 - `rag_app/ingest.py` — loads every supported document in a folder (a file that fails to parse is skipped with a warning), chunks, embeds, saves the index (JSON or SQLite, by output suffix).
 - `rag_app/rerank.py` — optional second-stage reranker (`RAG_RERANK=1`): re-scores the top candidates by query-term coverage before they reach the prompt. A cross-encoder slots in behind the same interface.
 - `rag_app/evaluate.py` — recall@k, MRR, and refusal accuracy against the eval set.
-- `rag_app/main.py` — FastAPI app: `GET /` (browser UI), `GET /health`, `POST /ask`, `POST /search`, `POST /upload`. Answers only from retrieved passages, returns citations, refuses when the top hit's cosine similarity is below `RAG_REFUSAL_THRESHOLD` (default 0.25), and logs every question to the query log.
+- `rag_app/main.py` — FastAPI app: `GET /` (browser UI), `GET /health`, `POST /ask`, `POST /search`, `POST /upload`. Answers only from retrieved passages, returns citations, refuses when the top hit's cosine similarity is below `RAG_REFUSAL_THRESHOLD` (default 0.25), logs every question to the query log, and surfaces upstream Ollama failures as `502` JSON errors with `detail`.
 - `rag_app/templates/index.html` + `rag_app/static/` — the browser UI served at `GET /`, structured the production way: a Jinja2 template, with CSS (`styles.css`) and JS (`app.js`) as static files mounted at `/static`. Upload a document (drag-and-drop or file picker), ask questions about it, and scroll a history section that keeps every question, answer, and citation from the session (client-side only; the durable record is the server query log).
 - `POST /upload` — accepts one document in any supported format (`.md`, `.txt`, `.pdf`, `.docx`, `.xlsx`, `.csv`, up to `RAG_UPLOAD_MAX_MB`, default 10), extracts and chunks its text (`structure_aware`), embeds it, and adds it to the live index under the file's name. From then on it is searchable like any corpus document; the UI asks with `source` set to the upload by default, so answers come from your document alone (a checkbox widens to all documents).
 
@@ -136,4 +141,4 @@ A live URL plus a written eval report comparing chunking and retrieval variants 
 
 ## Stack
 
-Python · FastAPI · Ollama (llama3.1:8b + nomic-embed-text) · numpy · rank_bm25 · pypdf · python-docx · openpyxl · python-multipart · Docker · GitHub Actions CI
+Python · FastAPI · Ollama (llama3.2:3b + nomic-embed-text) · numpy · rank_bm25 · pypdf · python-docx · openpyxl · python-multipart · Docker · GitHub Actions CI

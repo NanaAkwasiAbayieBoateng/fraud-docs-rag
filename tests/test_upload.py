@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from rag_app.index import HybridIndex
 from rag_app.main import create_app
-from rag_app.ollama_client import FakeOllamaClient
+from rag_app.ollama_client import FakeOllamaClient, OllamaError
 
 UPLOAD_TEXT = (
     "## Romance scams\n\n"
@@ -127,3 +127,17 @@ def test_upload_csv_is_indexed(client):
     assert resp.status_code == 200
     assert resp.json()["source"] == "codes.csv"
     assert resp.json()["chunks"] >= 1
+
+
+def test_upload_returns_502_when_ollama_embed_fails():
+    class FailingEmbedClient(FakeOllamaClient):
+        def embed(self, texts):
+            raise OllamaError("Ollama request failed: unreachable")
+
+    tc = TestClient(create_app(client=FailingEmbedClient(), index=HybridIndex(), log_path=""))
+    resp = tc.post(
+        "/upload",
+        files={"file": ("notes.txt", UPLOAD_TEXT.encode(), "text/plain")},
+    )
+    assert resp.status_code == 502
+    assert "unreachable" in resp.json()["detail"]

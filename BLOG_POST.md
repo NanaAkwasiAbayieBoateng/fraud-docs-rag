@@ -32,9 +32,9 @@ real RAG system: ingest → chunk → embed → retrieve → answer → evaluate
 | Tool | What it does here | Why this one |
 |---|---|---|
 | **Ollama** | Runs the LLM and the embedding model locally | Free, offline, no API keys. The fraud-guidance use case is exactly the kind of thing you don't want to send to a third-party API while prototyping. |
-| **`llama3.1:8b`** | The chat model that writes answers | A capable small model that runs on a laptop. Big enough to summarise passages faithfully; the app constrains it with a strict system prompt anyway. |
+| **`llama3.2:3b`** | The chat model that writes answers | A capable 3B model (~2.0 GB) that fits comfortably on 8 GB laptops and inside Docker Desktop's VM. Big enough to summarise passages faithfully under the strict system prompt, and swappable to `llama3.1:8b` via `OLLAMA_MODEL` on larger machines. |
 | **`nomic-embed-text`** | Turns text into vectors for search | A well-regarded open embedding model served by Ollama. Embeddings are what make "find passages about the same *idea*" possible, beyond keyword matching. |
-| **FastAPI** | The HTTP API (`/health`, `/ask`) | Small, typed (Pydantic request/response models), and self-documenting. The API surface here is two endpoints — anything heavier would be ceremony. |
+| **FastAPI** | The HTTP API (`GET /`, `/health`, `/ask`, `/search`, `/upload`) | Small, typed (Pydantic request/response models), and self-documenting. Five focused endpoints cover the whole app — anything heavier would be ceremony. |
 | **numpy** | The vector store: one matrix of embeddings, cosine similarity by matrix multiplication | At hundreds of documents, a dedicated vector database (Qdrant, pgvector…) is infrastructure without payoff. A numpy matrix is exact, fast enough, and fits in a JSON file. The swap-in point is clearly marked (see `HybridIndex` below). |
 | **rank_bm25** | Keyword search (BM25) | Fraud guidance is full of exact terms — "Confirmation of Payee", "3-D Secure", "chargeback" — where keyword match beats fuzzy semantic match. BM25 is the classic algorithm for that. |
 | **Hybrid search** | Fuses the vector ranking and the BM25 ranking | Each method has blind spots: vectors miss exact terminology, keywords miss paraphrases. Averaging the two normalised rankings is simple and measurably better than either alone. |
@@ -133,11 +133,13 @@ the code never sees an HTTP request.
 
 - **`OllamaClient`** wraps Ollama's HTTP API with two methods:
   `embed(texts)` (batch embedding via `/api/embed`) and
-  `chat(prompt, system=...)` (via `/api/chat`). Host and model names
-  come from environment variables — `OLLAMA_HOST`,
-  `OLLAMA_MODEL` (default `llama3.1:8b`), `OLLAMA_EMBED_MODEL`
-  (default `nomic-embed-text`) — so switching models never means
-  editing code.
+  `chat(prompt, system=...)` (via `/api/chat`), sharing a `_post_json`
+  helper that translates transport failures and Ollama error JSON into
+  `OllamaError` (with a memory/model hint if Ollama reports
+  `signal: killed`). Host and model names come from environment
+  variables — `OLLAMA_HOST`, `OLLAMA_MODEL` (default `llama3.2:3b`),
+  `OLLAMA_EMBED_MODEL` (default `nomic-embed-text`) — so switching
+  models never means editing code.
 - **`tokenize(text)`** lowercases, extracts word tokens, and drops
   stopwords ("the", "how", "what"…). It's shared: BM25 uses it to index
   chunks, and the fake client uses it to build embeddings.
@@ -327,7 +329,10 @@ tests inject fakes), with five endpoints:
   alone. Validation mirrors ingestion's rules, as HTTP errors:
   unsupported format → 400, over the `RAG_UPLOAD_MAX_MB` cap
   (default 10) → 413, a file with no extractable text (a scanned PDF,
-  say) → 400 with the no-OCR caveat spelled out.
+  say) → 400 with the no-OCR caveat spelled out. Upstream Ollama
+  errors on `/ask`, `/search`, and `/upload` are caught and returned as
+  `502` with a JSON `detail` message so the UI surfaces the real cause
+  instead of an opaque `500`.
 
 The flow inside `/ask`: embed the question → hybrid search → **refusal
 gate** → build a prompt from the numbered passages → chat → respond.
@@ -480,10 +485,10 @@ the closing section below). It's committed to the repo on purpose —
 the evaluation report is a first-class output of the project, not a
 by-product. Re-running the script overwrites it.
 
-### `tests/` — 50 tests, no Ollama required
+### `tests/` — 54 tests, no Ollama required
 
 Every test injects `FakeOllamaClient`, so the suite runs offline in
-seconds (`pytest -q` → 50 passed):
+seconds (`pytest -q` → 54 passed):
 
 - **`test_chunking.py`** (8 tests) — all three strategies return
   non-empty chunks; fixed-size respects its size limit and handles
@@ -504,7 +509,7 @@ seconds (`pytest -q` → 50 passed):
   aggregation across questions, and a `ValueError` when rankings and
   eval set lengths disagree — plus refusal scoring: refusal items are
   excluded from retrieval metrics and scored by `evaluate_refusals`.
-- **`test_api.py`** (10 tests) — end-to-end through FastAPI's
+- **`test_api.py`** (13 tests) — end-to-end through FastAPI's
   `TestClient` with a fake client and a two-document index: `/health`
   reports the loaded index; an on-topic question is answered with the
   correct citation and a passing score; the sourdough question is
@@ -512,8 +517,11 @@ seconds (`pytest -q` → 50 passed):
   index refuses everything; `/search` returns ranked hits with no
   answer attached; the source filter restricts both endpoints; the
   query log records one answered and one refused question with their
-  scores; a rerank-enabled app still answers correctly; and `/health`
-  reports the RRF fusion when the app is configured for it.
+  scores; a rerank-enabled app still answers correctly; `/health`
+  reports the RRF fusion when the app is configured for it; `/ask` and
+  `/search` return `502` with error details when Ollama fails; and
+  `OllamaClient` extracts Ollama's JSON error and adds a memory hint on
+  `signal: killed`.
 - **`test_rerank.py`** (2 tests) — the lexical reranker promotes a
   chunk covering the whole query over a higher-scored chunk covering
   part of it, and the exact-phrase bonus wins at k=1.
@@ -524,7 +532,7 @@ seconds (`pytest -q` → 50 passed):
   committed two-page PDF fixture extracts with page headings; a
   legacy .doc raises the unsupported-format error; and a folder
   containing one corrupt PDF still loads its good document.
-- **`test_upload.py`** (9 tests) — the UI and the upload path, again
+- **`test_upload.py`** (10 tests) — the UI and the upload path, again
   through `TestClient`: `GET /` serves the template with its drop
   zone and history section; the static CSS and JS are served at
   `/static` with the expected contents;
@@ -532,8 +540,9 @@ seconds (`pytest -q` → 50 passed):
   with citations restricted to itself; uploading the same name twice
   gets the ` (2)` suffix; a legacy .doc is refused with a 400; a
   textless file is refused with the no-OCR message; an oversized file
-  gets a 413 (with the cap shrunk via `RAG_UPLOAD_MAX_MB`); and a CSV
-  upload is indexed like any other format.
+  gets a 413 (with the cap shrunk via `RAG_UPLOAD_MAX_MB`); a CSV
+  upload is indexed like any other format; and `/upload` returns `502`
+  with error details if Ollama embedding fails.
 
 ### `requirements.txt` and `requirements-dev.txt`
 
@@ -581,17 +590,25 @@ container's main process and receives its signals properly.
 
 The full stack, three services:
 
-- **`ollama`** — the stock `ollama/ollama` image, with the downloaded
-  models persisted in a named volume so they survive restarts.
-- **`ollama-pull`** — a one-shot service that pulls `llama3.1:8b` and
-  `nomic-embed-text` (~5 GB on first run) and exits.
+- **`ollama`** — the stock `ollama/ollama` image, with
+  `OLLAMA_MAX_LOADED_MODELS=1` (so embedding and chat models don't
+  exceed Docker Desktop's VM RAM simultaneously) and downloaded models
+  persisted in a named volume so they survive restarts.
+- **`ollama-pull`** — a one-shot service that pulls
+  `${OLLAMA_MODEL:-llama3.2:3b}` and
+  `${OLLAMA_EMBED_MODEL:-nomic-embed-text}` (~2.3 GB on first run) and
+  exits.
 - **`app`** — built from the Dockerfile, pointed at
-  `OLLAMA_HOST=http://ollama:11434`, and held back with
+  `OLLAMA_HOST=http://ollama:11434` with the same configurable
+  `OLLAMA_MODEL` / `OLLAMA_EMBED_MODEL` defaults, and held back with
   `depends_on … service_completed_successfully` until the model pull
   finishes — so the entrypoint's first-start ingest has an embedding
   model to talk to.
 
-`docker compose up --build` is the entire setup; the API answers on
+`docker compose up --build` is the entire setup; override `OLLAMA_MODEL` or
+`OLLAMA_EMBED_MODEL` in your shell or `.env` (for example
+`OLLAMA_MODEL=llama3.1:8b` on machines with >= 16 GB RAM) to change what
+both `ollama-pull` and `app` use. The API answers on
 http://localhost:8000.
 
 ### `.dockerignore`
@@ -618,13 +635,15 @@ proof, on a clean machine, that the image builds and boots.
 ### `.env.example`
 
 The configuration template: copy to `.env` and adjust. Ollama host and
-model names, plus the app's knobs — `RAG_INDEX_PATH`, `RAG_TOP_K`
-(default 5), `RAG_REFUSAL_THRESHOLD` (default 0.25), `RAG_FUSION`
-(`linear` or `rrf`), `RAG_RERANK`, `RAG_QUERY_LOG` — and
-`RAG_FAKE_LLM` to switch the whole app to fake embeddings. Note the app
-reads these from the environment (via `os.getenv` in `main.py` and
-`ollama_client.py`); `.env` is gitignored so local settings never get
-committed.
+model names (`OLLAMA_HOST`, `OLLAMA_MODEL` defaulting to `llama3.2:3b`,
+`OLLAMA_EMBED_MODEL` defaulting to `nomic-embed-text`), plus the app's
+knobs — `RAG_INDEX_PATH`, `RAG_TOP_K` (default 5),
+`RAG_REFUSAL_THRESHOLD` (default 0.25), `RAG_FUSION` (`linear` or
+`rrf`), `RAG_RERANK`, `RAG_QUERY_LOG`, `RAG_UPLOAD_MAX_MB` (default 10)
+— and `RAG_FAKE_LLM` to switch the whole app to fake embeddings. Note
+the app reads these from the environment (via `os.getenv` in `main.py`
+and `ollama_client.py`), and `docker compose` picks them up from `.env`
+too; `.env` is gitignored so local settings never get committed.
 
 ### `conftest.py`
 
@@ -674,7 +693,7 @@ recruited?"* — through the files:
    cosine ~0.1, refusal returned, chat model never called.)
 5. `main.py` formats the top-5 passages as a numbered list —
    `[1] (money_mules.md) …` — and sends them with the question and the
-   strict system prompt to the client's `chat`, i.e. `llama3.1:8b`.
+   strict system prompt to the client's `chat`, i.e. `llama3.2:3b`.
 6. The model answers from the passages, citing `[1]`, `[2]`… inline.
    `main.py` packages the answer with the citation list — source,
    chunk index, fused score, excerpt for each passage — and returns

@@ -4,7 +4,7 @@ Real client talks to a local Ollama server over its HTTP API using httpx.
 Configuration comes from the environment:
 
 - ``OLLAMA_HOST``        (default ``http://localhost:11434``)
-- ``OLLAMA_MODEL``       chat model      (default ``llama3.1:8b``)
+- ``OLLAMA_MODEL``       chat model      (default ``llama3.2:3b``)
 - ``OLLAMA_EMBED_MODEL`` embedding model (default ``nomic-embed-text``)
 
 ``FakeOllamaClient`` produces deterministic bag-of-words embeddings from a
@@ -24,8 +24,12 @@ from typing import Iterable, Sequence
 import httpx
 
 DEFAULT_HOST = "http://localhost:11434"
-DEFAULT_CHAT_MODEL = "llama3.1:8b"
+DEFAULT_CHAT_MODEL = "llama3.2:3b"
 DEFAULT_EMBED_MODEL = "nomic-embed-text"
+
+
+class OllamaError(RuntimeError):
+    """Raised when Ollama is unreachable or returns an error response."""
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 
@@ -62,20 +66,41 @@ class OllamaClient:
         )
         self.timeout = timeout
 
+    def _post_json(self, path: str, payload: dict) -> dict:
+        """POST JSON to Ollama and turn transport/API failures into OllamaError."""
+        try:
+            with httpx.Client(base_url=self.host, timeout=self.timeout) as client:
+                resp = client.post(path, json=payload)
+        except httpx.HTTPError as exc:
+            raise OllamaError(f"Ollama request failed ({self.host}{path}): {exc}") from exc
+        if resp.is_error:
+            detail: str | None = None
+            try:
+                body = resp.json()
+                if isinstance(body, dict) and isinstance(body.get("error"), str):
+                    detail = body["error"]
+            except ValueError:
+                pass
+            detail = detail or resp.text.strip() or resp.reason_phrase
+            if "signal: killed" in detail:
+                detail = (
+                    f"{detail} (model likely exceeded available memory; try a smaller "
+                    "OLLAMA_MODEL or increase Docker/system memory)"
+                )
+            raise OllamaError(f"Ollama error ({resp.status_code}): {detail}")
+        return resp.json()
+
     def embed(self, texts: Sequence[str]) -> list[list[float]]:
         """Embed a batch of texts; returns one vector per input text."""
         if not texts:
             return []
-        with httpx.Client(base_url=self.host, timeout=self.timeout) as client:
-            resp = client.post(
-                "/api/embed",
-                json={"model": self.embed_model, "input": list(texts)},
-            )
-            resp.raise_for_status()
-            data = resp.json()
+        data = self._post_json(
+            "/api/embed",
+            {"model": self.embed_model, "input": list(texts)},
+        )
         embeddings = data.get("embeddings")
         if not isinstance(embeddings, list) or len(embeddings) != len(texts):
-            raise RuntimeError("Ollama returned an invalid embeddings response")
+            raise OllamaError("Ollama returned an invalid embeddings response")
         return embeddings
 
     def embed_one(self, text: str) -> list[float]:
@@ -86,21 +111,18 @@ class OllamaClient:
         if system:
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
-        with httpx.Client(base_url=self.host, timeout=self.timeout) as client:
-            resp = client.post(
-                "/api/chat",
-                json={
-                    "model": self.chat_model,
-                    "messages": messages,
-                    "stream": False,
-                },
-            )
-            resp.raise_for_status()
-            data = resp.json()
+        data = self._post_json(
+            "/api/chat",
+            {
+                "model": self.chat_model,
+                "messages": messages,
+                "stream": False,
+            },
+        )
         message = data.get("message")
         content = message.get("content") if isinstance(message, dict) else None
         if not isinstance(content, str):
-            raise RuntimeError("Ollama returned an invalid chat response")
+            raise OllamaError("Ollama returned an invalid chat response")
         return content
 
 
